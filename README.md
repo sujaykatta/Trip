@@ -322,3 +322,8 @@ The Map page separates Places and Hotels, with a Hide tentative toggle that also
 Balances use active expense versions and confirmed repayments only. The five-traveler settlement planner searches for the minimum transfer count, conserving every paise. The spending summary separates bookings paid, personal share, repayments sent, repayments received and remaining balance.
 
 Release 30 November 2026: Apps Script version 5 contains the independent PIN flow and updated shared accounting. Frontend and backend must be updated together for PIN setup/sign-in. The login, hotel-payment, map-filter and smart-split UI regression scripts in `tests/` run against a local server at port 4174 (override with `TRIP_TEST_URL`).
+
+### Flight document shortcuts
+Flights includes an Airport essentials panel with a traveler and flight selector. It shows boarding passes for that flight and the selected traveler’s passport/e-Visa, with direct preview and download actions. The existing vault access rules apply; document sharing is never used to infer whose document it is. Matching requires one unambiguous traveler name in the title; visa receipts and group/ambiguous files are excluded. Add actions prefill a traveler-specific title and share only with the uploader and selected traveler. Missing documents have clearly invalid sample previews, never fake travel credentials. No private files are bundled into the public site.
+
+Verify with `TRIP_TEST_URL=http://localhost:4173 node tests/flight-documents-ui.cjs`.
