@@ -107,3 +107,11 @@ Run this on the actual published HTTPS Pages site after configuring Apps Script.
 
 - [ ] After redeploying the backend: as Sujay, create a new access code for a traveler who agrees to test it; they stay signed in; their current password still works; the new code also signs in; a second code replaces the first; setting a new password retires the code.
 - [ ] Copy code, Copy message and (on a phone) Share work; closing the dialog removes the code from the page; non-admins see no Account access panel and the backend rejects their reset requests.
+
+## Face ID sign-in (added 30 November 2026)
+
+- [ ] After redeploying the backend, on an iPhone: sign in with a password, open My account and choose Set up Face ID. Face ID asks once, and the device appears as “iPhone · this device”.
+- [ ] Sign out. The name shows “Face ID ready”; tapping it opens Face ID and signs in with no password dialog. Cancel Face ID once and check the password form opens instead.
+- [ ] On a Mac signed in to the same iCloud account, choose Sign in with Touch ID above the names. The synced passkey signs in to the same traveler.
+- [ ] Remove the device in My account; the passkey no longer signs in and the app says so. Set it up again, then as Sujay use Admin → Account access → Remove Face ID; the traveler's password still works and they stay signed in.
+- [ ] Password, PIN and admin access codes still sign in for a traveler with Face ID set up.

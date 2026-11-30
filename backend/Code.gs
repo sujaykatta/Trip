@@ -71,9 +71,122 @@ function session_(token, db) {
 function credentials_(user) { return String(user.codeHash || '').split('|').filter(Boolean); }
 function matchesCode_(user, code) {
   var hashed=hashCode_(code);
-  return credentials_(user).filter(function(part){return part.indexOf('n1$')!==0;}).some(function(part){var parts=part.split('$');return equal_(hashed,parts[0]==='p1'?parts[2]:parts[0]==='c'?parts[1]:part);});
+  return credentials_(user).filter(function(part){return part.indexOf('n1$')!==0&&part.indexOf('k1$')!==0;}).some(function(part){var parts=part.split('$');return equal_(hashed,parts[0]==='p1'?parts[2]:parts[0]==='c'?parts[1]:part);});
 }
 function matchesPin_(user,code){var part=credentials_(user).find(function(value){return value.indexOf('n1$')===0;});return !!part && equal_(hashCode_(code),part.split('$')[2]);}
+// ---- Passkeys (Face ID, Touch ID, fingerprint). Only public keys are stored, as extra codeHash parts:
+// k1$<credentialIdHex>$<xHex>$<yHex>$<createdMs>$<label>. Assertions are verified as ES256 (P-256 ECDSA).
+// The browser makes the challenge (8-byte time + 16 random bytes) so Face ID starts on the tap itself;
+// the server accepts it only within 5 minutes and only once (PKUSED_ keys), and checks origin and RP ID.
+var PASSKEY_LIMIT_ = 5, PASSKEY_WINDOW_ = 5 * 60000;
+function big_(hex) { return BigInt('0x' + (hex || '0')); }
+var P256_ = { p: big_('ffffffff00000001000000000000000000000000ffffffffffffffffffffffff'), n: big_('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551'), b: big_('5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b'), gx: big_('6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'), gy: big_('4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5') };
+function bytes_(hex, max) { TripCore.assert(typeof hex === 'string' && hex.length > 0 && hex.length % 2 === 0 && hex.length <= max * 2 && /^[a-f0-9]+$/.test(hex), 'Invalid passkey data.'); var out = []; for (var i = 0; i < hex.length; i += 2) out.push(parseInt(hex.substr(i, 2), 16)); return out; }
+function hexOf_(bytes) { return bytes.map(function(b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join(''); }
+function sha256Bytes_(bytes) { return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes.map(function(b) { return b > 127 ? b - 256 : b; })).map(function(b) { return (b + 256) % 256; }); }
+function b64urlBytes_(s) {
+  TripCore.assert(typeof s === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(s), 'Invalid passkey challenge.');
+  var abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', out = [], buf = 0, bits = 0;
+  for (var i = 0; i < s.length; i++) { buf = (buf << 6) | abc.indexOf(s.charAt(i)); bits += 6; if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 255); buf &= (1 << bits) - 1; } }
+  return out;
+}
+function mod_(a, m) { var r = a % m; return r < BigInt(0) ? r + m : r; }
+function inv_(a, m) { var zero = BigInt(0), t = zero, nt = BigInt(1), r = m, nr = mod_(a, m); while (nr !== zero) { var q = r / nr, x = t - q * nt; t = nt; nt = x; x = r - q * nr; r = nr; nr = x; } return mod_(t, m); }
+// Jacobian coordinates [X, Y, Z]; Z = 0 is the point at infinity. P-256 has a = -3.
+function pDouble_(P) {
+  var p = P256_.p, zero = BigInt(0); if (P[2] === zero || P[1] === zero) return [zero, BigInt(1), zero];
+  var delta = P[2] * P[2] % p, gamma = P[1] * P[1] % p, beta = P[0] * gamma % p, alpha = BigInt(3) * mod_(P[0] - delta, p) % p * ((P[0] + delta) % p) % p;
+  var x = mod_(alpha * alpha - BigInt(8) * beta, p), z = mod_((P[1] + P[2]) * (P[1] + P[2]) - gamma - delta, p);
+  return [x, mod_(alpha * mod_(BigInt(4) * beta - x, p) - BigInt(8) * (gamma * gamma % p), p), z];
+}
+function pAdd_(P, Q) {
+  var p = P256_.p, zero = BigInt(0); if (P[2] === zero) return Q; if (Q[2] === zero) return P;
+  var z1 = P[2] * P[2] % p, z2 = Q[2] * Q[2] % p, u1 = P[0] * z2 % p, u2 = Q[0] * z1 % p, s1 = P[1] * Q[2] % p * z2 % p, s2 = Q[1] * P[2] % p * z1 % p, h = mod_(u2 - u1, p), r = mod_(s2 - s1, p);
+  if (h === zero) return r === zero ? pDouble_(P) : [zero, BigInt(1), zero];
+  var hh = h * h % p, hhh = hh * h % p, v = u1 * hh % p, x = mod_(r * r - hhh - BigInt(2) * v, p);
+  return [x, mod_(r * mod_(v - x, p) - s1 * hhh, p), P[2] * Q[2] % p * h % p];
+}
+function onCurve_(x, y) { var p = P256_.p; return x >= BigInt(0) && y >= BigInt(0) && x < p && y < p && mod_(y * y - (x * x % p * x - BigInt(3) * x + P256_.b), p) === BigInt(0); }
+function derSignature_(b) {
+  function int(at) { TripCore.assert(b[at] === 2 && b[at + 1] > 0 && b[at + 1] <= 33 && at + 2 + b[at + 1] <= b.length, 'Invalid passkey signature.'); return [big_(hexOf_(b.slice(at + 2, at + 2 + b[at + 1]))), at + 2 + b[at + 1]]; }
+  TripCore.assert(b.length >= 8 && b[0] === 0x30 && b[1] === b.length - 2, 'Invalid passkey signature.');
+  var r = int(2), s = int(r[1]); TripCore.assert(s[1] === b.length, 'Invalid passkey signature.'); return [r[0], s[0]];
+}
+function verifyP256_(xHex, yHex, message, signature) {
+  var n = P256_.n, p = P256_.p, zero = BigInt(0), one = BigInt(1), x = big_(xHex), y = big_(yHex), rs = derSignature_(signature), r = rs[0], s = rs[1];
+  if (!onCurve_(x, y) || r <= zero || r >= n || s <= zero || s >= n) return false;
+  var e = big_(hexOf_(sha256Bytes_(message))), w = inv_(s, n), u1 = mod_(e * w, n), u2 = r * w % n;
+  var G = [P256_.gx, P256_.gy, one], Q = [x, y, one], GQ = pAdd_(G, Q), R = [zero, one, zero];
+  for (var i = 255; i >= 0; i--) {
+    R = pDouble_(R); var k = BigInt(i), a = (u1 >> k) & one, c = (u2 >> k) & one;
+    if (a === one && c === one) R = pAdd_(R, GQ); else if (a === one) R = pAdd_(R, G); else if (c === one) R = pAdd_(R, Q);
+  }
+  if (R[2] === zero) return false;
+  var zi = inv_(R[2], p); return R[0] * (zi * zi % p) % p % n === r;
+}
+function passkeys_(user) { return credentials_(user).filter(function(part) { return part.indexOf('k1$') === 0; }).map(function(part) { var f = part.split('$'); return { id: f[1], x: f[2], y: f[3], createdAt: new Date(Number(f[4]) || 0).toISOString(), label: f[5] || 'Passkey' }; }); }
+function passkeyList_(user) { return passkeys_(user).map(function(k) { return { id: k.id, label: k.label, createdAt: k.createdAt }; }); }
+function rpHost_() { return String(props_().getProperty('FRONTEND_ORIGIN') || '').replace(/^https?:\/\//, '').replace(/[:/].*$/, ''); }
+function clientData_(hex, type) {
+  var raw = bytes_(hex, 2048); TripCore.assert(raw.every(function(b) { return b < 128; }), 'Invalid passkey data.');
+  var data; try { data = JSON.parse(String.fromCharCode.apply(null, raw)); } catch (error) { throw new Error('Invalid passkey data.'); }
+  TripCore.assert(data && data.type === type && !data.crossOrigin, 'Invalid passkey response.');
+  TripCore.assert(data.origin === props_().getProperty('FRONTEND_ORIGIN'), 'This passkey belongs to a different website.');
+  var challenge = b64urlBytes_(data.challenge); TripCore.assert(challenge.length === 24, 'Invalid passkey challenge.');
+  var issued = 0; for (var i = 0; i < 8; i++) issued = issued * 256 + challenge[i];
+  TripCore.assert(Math.abs(Date.now() - issued) <= PASSKEY_WINDOW_, 'That Face ID approval expired or this device’s clock is off. Check the date and time, then try again.');
+  var key = 'PKUSED_' + digest_(data.challenge); TripCore.assert(!props_().getProperty(key), 'That Face ID approval was already used. Try again.');
+  return { raw: raw, key: key };
+}
+function authData_(hex) {
+  var a = bytes_(hex, 2048); TripCore.assert(a.length >= 37, 'Invalid passkey data.');
+  TripCore.assert(hexOf_(a.slice(0, 32)) === digest_(rpHost_()), 'This passkey belongs to a different website.');
+  TripCore.assert((a[32] & 1) && (a[32] & 4), 'Face ID, Touch ID or your device passcode must confirm it is you.');
+  return a;
+}
+function usePasskeyChallenge_(key) {
+  var store = props_(), all = store.getProperties(), now = Date.now();
+  Object.keys(all).forEach(function(k) { if (k.indexOf('PKUSED_') === 0 && Number(all[k]) < now) store.deleteProperty(k); });
+  store.setProperty(key, String(now + 2 * PASSKEY_WINDOW_));
+}
+function attempts_(id) {
+  var key = 'ATTEMPT_' + (TripCore.MEMBERS.some(u => u.id === id) ? id : 'unknown'), state = JSON.parse(props_().getProperty(key) || '{"count":0,"until":0}');
+  if (state.until < Date.now()) state = { count: 0, until: Date.now() + 15 * 60000 };
+  TripCore.assert(state.count < 10, 'Too many attempts. Try again in 15 minutes.');
+  return { fail: function() { state.count++; props_().setProperty(key, JSON.stringify(state)); }, clear: function() { props_().deleteProperty(key); } };
+}
+function passkeyLogin_(p, db) {
+  var id = String(p.credentialId || ''); bytes_(id, 512);
+  var owner = null, key = null;
+  db.Users.forEach(function(u) { if (u.status === 'active') passkeys_(u).forEach(function(k) { if (equal_(k.id, id)) { owner = u; key = k; } }); });
+  var tries = attempts_(owner ? owner.id : '');
+  try {
+    TripCore.assert(owner, 'This passkey is no longer set up for the trip. Sign in with your password or PIN.');
+    if (p.userHandle) TripCore.assert(p.userHandle === hexOf_(owner.id.split('').map(function(c) { return c.charCodeAt(0); })), 'This passkey belongs to a different traveler.');
+    var client = clientData_(p.clientDataJSON, 'webauthn.get'), auth = authData_(p.authenticatorData);
+    TripCore.assert(verifyP256_(key.x, key.y, auth.concat(sha256Bytes_(client.raw)), bytes_(String(p.signature || ''), 80)), 'Face ID could not be verified. Sign in with your password or PIN.');
+    usePasskeyChallenge_(client.key);
+  } catch (error) { tries.fail(); throw error; }
+  tries.clear(); return startSession_(db, owner, 'Signed in with Face ID');
+}
+function passkeyRegister_(p, db, user) {
+  var id = String(p.credentialId || ''); bytes_(id, 512);
+  var mine = passkeys_(user); if (mine.some(function(k) { return k.id === id; })) return; // A retry after a timeout: already saved.
+  TripCore.assert(Number(p.algorithm) === -7, 'This device offered a passkey type the trip does not support.');
+  var client = clientData_(p.clientDataJSON, 'webauthn.create'), auth = authData_(p.authenticatorData);
+  TripCore.assert((auth[32] & 64) && auth.length >= 55, 'Invalid passkey data.');
+  var idLength = auth[53] * 256 + auth[54]; TripCore.assert(auth.length >= 55 + idLength && hexOf_(auth.slice(55, 55 + idLength)) === id, 'Invalid passkey data.');
+  var spki = bytes_(String(p.publicKey || ''), 200);
+  TripCore.assert(spki.length === 91 && hexOf_(spki.slice(0, 27)) === '3059301306072a8648ce3d020106082a8648ce3d03010703420004', 'Only P-256 passkeys are supported.');
+  var x = hexOf_(spki.slice(27, 59)), y = hexOf_(spki.slice(59, 91)); TripCore.assert(onCurve_(big_(x), big_(y)), 'Invalid passkey key.');
+  usePasskeyChallenge_(client.key);
+  TripCore.assert(!db.Users.some(function(u) { return passkeys_(u).some(function(k) { return k.id === id; }); }), 'This passkey is already in use.');
+  TripCore.assert(mine.length < PASSKEY_LIMIT_, 'Face ID can be set up on up to ' + PASSKEY_LIMIT_ + ' devices. Remove one first.');
+  var label = String(p.label || '').replace(/[^A-Za-z0-9 .'()-]/g, '').trim().slice(0, 40) || 'Passkey';
+  write_(db, 'Users', Object.assign({}, user, { codeHash: credentials_(user).concat(['k1$' + id + '$' + x + '$' + y + '$' + Date.now() + '$' + label]).join('|'), updatedAt: now_() }));
+  audit_(db, user, 'Set up Face ID sign-in', user.id, {}, null, null, [user.id]);
+}
+function withoutPasskeys_(user, id) { return credentials_(user).filter(function(part) { return part.indexOf('k1$') !== 0 || (id && part.split('$')[1] !== id); }); }
 function login_(payload, db) {
   var id = TripCore.text(payload.userId, 40); var key = 'ATTEMPT_' + (TripCore.MEMBERS.some(u => u.id === id) ? id : 'unknown');
   var attempts = JSON.parse(props_().getProperty(key) || '{"count":0,"until":0}');
@@ -84,11 +197,14 @@ function login_(payload, db) {
   TripCore.assert(method==='password'||method==='pin','Choose Password or PIN.');
   if (!user || code.length !== 64 || !(method==='pin'?matchesPin_(user,code):matchesCode_(user, code))) { attempts.count++; props_().setProperty(key, JSON.stringify(attempts)); throw new Error('The account or access code is incorrect.'); }
   props_().deleteProperty(key);
-  var all = props_().getProperties(); var sessions = [];
+  return startSession_(db, user, 'Signed in');
+}
+function startSession_(db, user, label) {
+  var id = user.id; var all = props_().getProperties(); var sessions = [];
   Object.keys(all).filter(k=>k.startsWith('SESSION_')).forEach(k => { var s=JSON.parse(all[k]); if(s.expires < Date.now()) props_().deleteProperty(k); else if(s.userId === id) sessions.push({key:k, expires:s.expires}); });
   sessions.sort((a,b)=>a.expires-b.expires).slice(0, Math.max(0, sessions.length - 4)).forEach(s=>props_().deleteProperty(s.key));
   var token = secret_(); props_().setProperty('SESSION_' + digest_(token), JSON.stringify({ userId: id, expires: Date.now() + 8*60*60000 }));
-  audit_(db, user, 'Signed in', user.id, {}, null, null, [user.id]); commit_(db);
+  audit_(db, user, label, user.id, {}, null, null, [user.id]); commit_(db);
   return { token, data: snapshot_(db, user) };
 }
 function visible_(r, user) { return !r.deleted && (r.ownerId === user.id || (r.sharedWith || []).includes(user.id)); }
@@ -97,7 +213,8 @@ function snapshot_(db, user) {
   var versions = Object.fromEntries(expenses.map(e=>[e.id,e.version]));
   var documents = db.Documents.filter(d=>visible_(d,user)); var flights = db.Flights.filter(f=>visible_(f,user));
   var allowed = new Set([...expenses,...documents,...flights,...db.Settlements].map(x=>x.id));
-  return { me: { id:user.id,name:user.name,role:user.role }, members: db.Users.map(u=>({id:u.id,name:u.name})), expenses: expenses.map(clean_), splits: db.ExpenseSplits.filter(s=>versions[s.expenseId] === s.version).map(clean_), settlements: db.Settlements.map(clean_), documents: documents.map(clean_), flights: flights.map(clean_), settings: clean_(db.TripSettings[0]), notifications: db.AuditLog.filter(a => (a.audience || []).includes(user.id) && (allowed.has(a.entityId) || a.actorId === user.id)).slice(-60).reverse().map(a=>({id:a.id,actorId:a.actorId,action:a.action,entityId:a.entityId,createdAt:a.createdAt})), syncedAt: now_() };
+  var current = db.Users.find(u=>u.id === user.id) || user;
+  return { me: { id:user.id,name:user.name,role:user.role,passkeys:passkeyList_(current) }, members: db.Users.map(u=>({id:u.id,name:u.name})), expenses: expenses.map(clean_), splits: db.ExpenseSplits.filter(s=>versions[s.expenseId] === s.version).map(clean_), settlements: db.Settlements.map(clean_), documents: documents.map(clean_), flights: flights.map(clean_), settings: clean_(db.TripSettings[0]), notifications: db.AuditLog.filter(a => (a.audience || []).includes(user.id) && (allowed.has(a.entityId) || a.actorId === user.id)).slice(-60).reverse().map(a=>({id:a.id,actorId:a.actorId,action:a.action,entityId:a.entityId,createdAt:a.createdAt})), syncedAt: now_() };
 }
 function existing_(db, table, payload, user, admin) {
   var record = db[table].find(x=>x.id === payload.id && !x.deleted);
@@ -136,16 +253,17 @@ function rpc(request) {
     var db=db_(), p=request.payload || {}, action=request.action;
     if(action==='authInfo') {
       var candidate=db.Users.find(u=>u.id===p.userId && u.status==='active');
-      var pieces=String(candidate ? (credentials_(candidate).find(part=>p.method==='pin'?part.indexOf('n1$')===0:part.indexOf('c$')!==0&&part.indexOf('n1$')!==0)||'') : '').split('$');
+      var pieces=String(candidate ? (credentials_(candidate).find(part=>p.method==='pin'?part.indexOf('n1$')===0:part.indexOf('c$')!==0&&part.indexOf('n1$')!==0&&part.indexOf('k1$')!==0)||'') : '').split('$');
       return {ok:true,result:{salt:(pieces[0]==='p1'||pieces[0]==='n1')?pieces[1]:''}};
     }
     if(action==='login') return {ok:true,result:login_(p,db)};
+    if(action==='passkeyLogin') return {ok:true,result:passkeyLogin_(p,db)};
     var user=session_(request.token,db);
     if(action==='load') return {ok:true,result:snapshot_(db,user)};
     if(action==='adminReport') {
       TripCore.assert(user.role === 'admin', 'Only the trip admin can view individual financial reports.');
       var report = snapshot_(db,user);
-      report.adminMembers = db.Users.map(u=>({id:u.id,name:u.name,role:u.role,status:u.status}));
+      report.adminMembers = db.Users.map(u=>({id:u.id,name:u.name,role:u.role,status:u.status,passkeys:passkeys_(u).length}));
       return {ok:true,result:report};
     }
     if(action==='logout') { props_().deleteProperty('SESSION_'+digest_(request.token)); return {ok:true,result:{}}; }
@@ -165,7 +283,7 @@ function rpc(request) {
       }
       TripCore.assert(typeof p.newCode==='string' && /^[a-f0-9]{64}$/.test(p.newCode) && typeof p.salt==='string' && /^[a-f0-9]{64}$/.test(p.salt),'Invalid password update.');
       TripCore.assert(p.newCode!==p.currentCode,'Choose a different password.');
-      var credentialParts=credentials_(user), updatedCode=action==='changePin'?credentialParts.filter(part=>part.indexOf('n1$')!==0).concat(['n1$'+p.salt+'$'+hashCode_(p.newCode)]).join('|'):['p1$'+p.salt+'$'+hashCode_(p.newCode)].concat(credentialParts.filter(part=>part.indexOf('n1$')===0)).join('|');
+      var credentialParts=credentials_(user), updatedCode=action==='changePin'?credentialParts.filter(part=>part.indexOf('n1$')!==0).concat(['n1$'+p.salt+'$'+hashCode_(p.newCode)]).join('|'):['p1$'+p.salt+'$'+hashCode_(p.newCode)].concat(credentialParts.filter(part=>part.indexOf('n1$')===0||part.indexOf('k1$')===0)).join('|');
       var changed=Object.assign({},user,{codeHash:updatedCode,updatedAt:now_()});
       write_(db,'Users',changed);
       // Password material is deliberately excluded from the audit request and records.
@@ -192,6 +310,24 @@ function rpc(request) {
       // Their password still works, so existing sessions stay signed in; only the lockout counters are cleared.
       props_().deleteProperty('ATTEMPT_'+target.id);props_().deleteProperty('PASSWORD_ATTEMPT_'+target.id);
       return {ok:true,result:{userId:target.id,code:freshCode}};
+    }
+    if(action==='passkeyRegister') { passkeyRegister_(p,db,user); commitStarted=true;commit_(db); return {ok:true,result:snapshot_(db,user)}; }
+    if(action==='passkeyRemove') {
+      var keptParts=withoutPasskeys_(user,String(p.credentialId||''));
+      TripCore.assert(keptParts.length<credentials_(user).length,'That Face ID sign-in was already removed.');
+      write_(db,'Users',Object.assign({},user,{codeHash:keptParts.join('|'),updatedAt:now_()}));
+      audit_(db,user,'Removed Face ID sign-in',user.id,{},null,null,[user.id]);
+      commitStarted=true;commit_(db); return {ok:true,result:snapshot_(db,user)};
+    }
+    // A lost or shared phone: the admin removes every passkey of another traveler. Their password and PIN keep working.
+    if(action==='adminClearPasskeys') {
+      TripCore.assert(user.role==='admin','Only the trip admin can remove another traveler’s Face ID.');
+      var holder=db.Users.find(u=>u.id===p.userId && u.status==='active');
+      TripCore.assert(holder && holder.id!==user.id,'Choose another active traveler. Remove your own Face ID in My account.');
+      var removed=passkeys_(holder).length; TripCore.assert(removed>0,'This traveler has no Face ID sign-in to remove.');
+      write_(db,'Users',Object.assign({},holder,{codeHash:withoutPasskeys_(holder,'').join('|'),updatedAt:now_()}));
+      audit_(db,user,'Removed a traveler’s Face ID sign-in',holder.id,{},null,null,[user.id,holder.id]);
+      commitStarted=true;commit_(db); return {ok:true,result:{userId:holder.id,removed:removed}};
     }
     var previous=db.AuditLog.find(a=>a.actorId===user.id && a.requestId===request.requestId);
     if(previous) { TripCore.assert(previous.requestHash===digest_(JSON.stringify({action:request.action,payload:request.payload})), 'This request ID was already used for different data.'); return {ok:true,result:Object.assign(snapshot_(db,user), {savedId:previous.entityId})}; }

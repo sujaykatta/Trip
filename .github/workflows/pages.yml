@@ -30,6 +30,7 @@ jobs:
           python3 -m http.server 4173 >/tmp/vietnam-http.log 2>&1 &
           PLAYWRIGHT_CHANNEL=chromium npm run test:ui
           TRIP_TEST_URL=http://localhost:4173 PLAYWRIGHT_CHANNEL=chromium node tests/flight-documents-ui.cjs
+          TRIP_TEST_URL=http://localhost:4173 PLAYWRIGHT_CHANNEL=chromium node tests/passkey-ui.cjs
       - uses: actions/configure-pages@v5
       - name: Package public frontend only
         run: |

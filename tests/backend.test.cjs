@@ -1,24 +1,5 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const vm=require('node:vm');const fs=require('node:fs');const path=require('node:path');const crypto=require('node:crypto');
-function fixture(){
- const props={SHEET_ID:'test-sheet',AUTH_PEPPER:'server-only-pepper',DRIVE_FOLDER_ID:'vault'},tables={},files={};let locked=false,commits=0,failCommit=false;
- const context={console:{error(){}},Date,JSON,Object,Set,BigInt,Array,Number,String,Math,RegExp,Error,
-  PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v,deleteProperty:k=>delete props[k],getProperties:()=>({...props}),setProperties:o=>Object.assign(props,o)})},
-  LockService:{getScriptLock:()=>({tryLock:()=>{locked=true;return true;},hasLock:()=>locked,releaseLock:()=>locked=false})},
-  Utilities:{getUuid:()=>crypto.randomUUID(),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_,s)=>[...crypto.createHash('sha256').update(s).digest()],base64Decode:s=>[...Buffer.from(s,'base64')],base64Encode:b=>Buffer.from(b).toString('base64'),newBlob:(bytes,mimeType,filename)=>({bytes,mimeType,filename})},
-  DriveApp:{getFolderById:()=>({createFile:blob=>{const id=crypto.randomUUID();files[id]={...blob,trashed:false};return{getId:()=>id};}}),getFileById:id=>({getBlob:()=>({getBytes:()=>files[id].bytes}),setTrashed:v=>files[id].trashed=v})},
-  Sheets:{Spreadsheets:{Values:{batchGet:(_,opt)=>({valueRanges:opt.ranges.map(range=>({values:structuredClone(tables[range.match(/'([^']+)'/)[1]])}))})},batchUpdate:({requests})=>{commits++;if(failCommit)throw new Error('Simulated atomic commit failure');const next=structuredClone(tables);for(const req of requests){const op=req.appendCells||req.updateCells;const name=Object.keys(context.SCHEMA_)[op.sheetId ?? op.start.sheetId];const rows=op.rows.map(r=>r.values.map(c=>Object.values(c.userEnteredValue)[0]));if(req.appendCells)next[name].push(...rows);else rows.forEach((r,i)=>next[name][op.start.rowIndex+i]=r);}Object.assign(tables,next);}}}
- };
- vm.createContext(context);for(const file of ['Core.gs','Code.gs'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../backend',file),'utf8'),context,{filename:file});
- const schema=context.SCHEMA_;const ids=Object.fromEntries(Object.keys(schema).map((name,i)=>[name,i]));props.SHEET_TAB_IDS=JSON.stringify(ids);Object.keys(schema).forEach(name=>tables[name]=[Array.from(schema[name])]);
- const encode=(table,record)=>tables[table].push(schema[table].map(k=>typeof record[k]==='object'?JSON.stringify(record[k]):record[k]??''));
- const codes={};for(const u of context.TripCore.MEMBERS){const code=crypto.randomBytes(32).toString('hex');codes[u.id]=code;encode('Users',{...u,loginIdentifier:u.id,status:'active',codeHash:context.hashCode_(code),createdAt:'2026-10-15',updatedAt:'2026-10-15'});}
- encode('TripSettings',{id:'trip',name:'Test trip',startDate:'',endDate:'',budgetMinor:10000000,rates:{INR:'1',VND:'0.0033',USD:'84',EUR:'92',GBP:'110',SGD:'64',THB:'2.5',JPY:'0.56'},version:1});
- const rpc=r=>JSON.parse(JSON.stringify(context.rpc(JSON.parse(JSON.stringify(r)))));
- const login=id=>{const r=rpc({action:'login',payload:{userId:id,code:codes[id]}});assert.equal(r.ok,true,r.error);return r.result.token;};
- const request=(token,action,payload={},requestId=crypto.randomUUID())=>rpc({token,action,payload,requestId});
- const expense=(overrides={})=>({title:'Activity',amount:'5000',currency:'INR',rate:'1',category:'Experiences',date:'2026-11-12',payerId:'sujay',participants:context.TripCore.MEMBERS.map(u=>u.id),splitType:'equal',notes:'',...overrides});
- return {context,props,tables,files,login,request,expense,codes,get commits(){return commits;},set failCommit(v){failCommit=v;}};
-}
+const {fixture,authenticator}=require('./backend-fixture.cjs');
 test('every protected endpoint rejects missing or forged sessions',()=>{const f=fixture();for(const action of ['load','download','saveExpense','saveDocument','saveFlight','saveSettings','recordSettlement','recordReceivedSettlement','logout'])assert.equal(f.request('0'.repeat(64),action).ok,false);});
 test('recipient records received money once and cannot confirm transfers to other accounts',()=>{const f=fixture(),recipient=f.login('sujay'),member=f.login('pujitha'),p={fromId:'niyanth',toId:'sujay',amount:'1000',date:'2026-11-12',notes:'Received'},requestId=crypto.randomUUID();assert.equal(f.request(member,'recordReceivedSettlement',p).ok,false);const r=f.request(recipient,'recordReceivedSettlement',p,requestId);assert.equal(r.ok,true,r.error);assert.equal(r.result.settlements[0].status,'confirmed');assert.equal(r.result.settlements[0].toId,'sujay');assert.equal(r.result.settlements[0].amountMinor,100000);assert.equal(f.request(recipient,'recordReceivedSettlement',p,requestId).result.settlements.length,1);assert.equal(f.request(recipient,'recordReceivedSettlement',{...p,fromId:'sujay'}).ok,false);assert.equal(f.request(member,'recordReceivedSettlement',{...p,toId:'pujitha'}).ok,true);});
 test('selecting a different account is not authentication; login throttles repeated failures',()=>{const f=fixture();for(let i=0;i<10;i++)assert.equal(f.request('', 'login',{userId:'sujay',code:f.codes.niyanth}).ok,false);assert.match(f.request('','login',{userId:'sujay',code:f.codes.sujay}).error,/Too many/);});
@@ -124,4 +105,78 @@ test('PIN updates need a session and the current password, fail atomically, and 
  f.failCommit=true;assert.equal(f.request(token,'changePin',p).ok,false);f.failCommit=false;assert.equal(f.request('','authInfo',{userId:'sujay',method:'pin'}).result.salt,'');assert.equal(f.request(token,'load').ok,true);
  for(let i=0;i<10;i++)assert.equal(f.request('','login',{userId:'sujay',code:'0'.repeat(64),method:i%2?'password':'pin'}).ok,false);
  assert.match(f.request('','login',{userId:'sujay',code:f.codes.sujay}).error,/Too many/);
+});
+// ---- Passkeys (Face ID). Every assertion below is a real P-256 signature from node:crypto.
+const register=(f,token,key,o)=>f.request(token,'passkeyRegister',key.create(o));
+const passkey=(f,payload)=>f.request('','passkeyLogin',payload);
+test('the pure P-256 verifier agrees with node:crypto and rejects tampering',()=>{
+ const f=fixture(),key=authenticator(),spki=key.publicKey.export({type:'spki',format:'der'}),x=spki.subarray(27,59).toString('hex'),y=spki.subarray(59).toString('hex');
+ for(let i=0;i<12;i++){const message=crypto.randomBytes(1+i*13),signature=key.sign(message);assert.equal(f.context.verifyP256_(x,y,[...message],[...signature]),true);
+  const changed=Buffer.from(message);changed[0]^=1;assert.equal(f.context.verifyP256_(x,y,[...changed],[...signature]),false);
+  const other=authenticator().publicKey.export({type:'spki',format:'der'});assert.equal(f.context.verifyP256_(other.subarray(27,59).toString('hex'),other.subarray(59).toString('hex'),[...message],[...signature]),false);}
+});
+test('a traveler sets up Face ID, signs in with it, and the snapshot exposes only id, label and date',()=>{
+ const f=fixture(),token=f.login('niyanth'),key=authenticator();
+ assert.equal(f.request('0'.repeat(64),'passkeyRegister',key.create()).ok,false);
+ const r=register(f,token,key);assert.equal(r.ok,true,r.error);assert.deepEqual(Object.keys(r.result.me.passkeys[0]).sort(),['createdAt','id','label']);assert.equal(r.result.me.passkeys[0].id,key.id);assert.equal(r.result.me.passkeys[0].label,'Test phone');
+ const spki=key.publicKey.export({type:'spki',format:'der'}).subarray(27).toString('hex');
+ for(const s of [spki.slice(0,64),spki.slice(64),'k1$','codeHash'])assert.equal(JSON.stringify(f.request(token,'load')).includes(s),false);
+ for(let i=0;i<3;i++){const signed=passkey(f,key.get());assert.equal(signed.ok,true,signed.error);assert.equal(signed.result.data.me.id,'niyanth');assert.equal(f.request(signed.result.token,'load').ok,true);}
+ assert.equal(f.tables.AuditLog.filter(row=>row.includes('Signed in with Face ID')).length,3);
+ assert.equal(passkey(f,key.get({userHandle:Buffer.from('niyanth').toString('hex')})).ok,true);
+ assert.match(passkey(f,key.get({userHandle:Buffer.from('sujay').toString('hex')})).error,/different traveler/);
+});
+test('Face ID sign-in rejects other websites, missing verification, stale, future and replayed approvals, and tampering',()=>{
+ const f=fixture(),token=f.login('vedavathi'),key=authenticator();assert.equal(register(f,token,key).ok,true);
+ assert.match(passkey(f,key.get({origin:'https://evil.example'})).error,/different website/);
+ assert.match(passkey(f,key.get({rpId:'evil.example'})).error,/different website/);
+ assert.match(passkey(f,key.get({flags:1})).error,/confirm it is you/);
+ assert.match(passkey(f,key.get({t:Date.now()-6*60000})).error,/expired/);
+ assert.match(passkey(f,key.get({t:Date.now()+6*60000})).error,/expired/);
+ const once=key.get();assert.equal(passkey(f,once).ok,true);assert.match(passkey(f,once).error,/already used/);
+ const tampered=key.get(),sig=Buffer.from(tampered.signature,'hex');sig[sig.length-1]^=1;assert.equal(passkey(f,{...tampered,signature:sig.toString('hex')}).ok,false);
+ const other=authenticator();assert.match(passkey(f,other.get()).error,/no longer set up/);
+ const create=key.create();assert.equal(passkey(f,{...create,signature:key.get().signature}).ok,false);
+ assert.equal(passkey(f,{credentialId:'XYZ'}).ok,false);
+ assert.equal(passkey(f,key.get()).ok,true,'a valid approval still works after rejected ones');
+});
+test('repeated failed Face ID attempts share the sign-in lockout',()=>{
+ const f=fixture(),token=f.login('pujitha'),key=authenticator();assert.equal(register(f,token,key).ok,true);
+ for(let i=0;i<10;i++)assert.equal(passkey(f,key.get({flags:1})).ok,false);
+ assert.match(passkey(f,key.get()).error,/Too many/);assert.match(f.request('','login',{userId:'pujitha',code:f.codes.pujitha}).error,/Too many/);
+});
+test('Face ID setup validates the response, limits devices, refuses another traveler’s passkey and is safe to retry',()=>{
+ const f=fixture(),token=f.login('sujay'),key=authenticator();
+ assert.match(register(f,token,key,{origin:'https://evil.example'}).error,/different website/);
+ const wrongType=key.get();assert.equal(f.request(token,'passkeyRegister',{...key.create(),clientDataJSON:wrongType.clientDataJSON}).ok,false);
+ assert.match(f.request(token,'passkeyRegister',{...key.create(),algorithm:-257}).error,/does not support/);
+ const rsa=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'}).toString('hex');assert.equal(f.request(token,'passkeyRegister',{...key.create(),publicKey:rsa}).ok,false);
+ assert.match(f.request(token,'passkeyRegister',{...key.create(),credentialId:'ab'.repeat(20)}).error,/Invalid passkey data/);
+ const first=key.create();assert.equal(f.request(token,'passkeyRegister',first).ok,true);const retry=f.request(token,'passkeyRegister',first);assert.equal(retry.ok,true,retry.error);assert.equal(retry.result.me.passkeys.length,1);
+ assert.match(register(f,f.login('niyanth'),key).error,/already in use/);
+ for(let i=0;i<4;i++)assert.equal(register(f,token,authenticator()).ok,true);
+ assert.match(register(f,token,authenticator()).error,/up to 5 devices/);
+});
+test('passwords, PINs and admin access codes keep working beside Face ID, and changing them keeps the passkey',()=>{
+ const f=fixture(),key=authenticator();let token=f.login('niyanth');assert.equal(register(f,token,key).ok,true);
+ assert.equal(f.request('','authInfo',{userId:'niyanth'}).result.salt,'','the original access code has no salt; a passkey part is never mistaken for one');
+ assert.equal(f.request('','login',{userId:'niyanth',code:f.codes.niyanth}).ok,true);
+ const pin='1'.repeat(64),password='3'.repeat(64);
+ assert.equal(f.request(token,'changePin',{currentCode:f.codes.niyanth,newCode:pin,salt:'2'.repeat(64)}).ok,true);assert.equal(passkey(f,key.get()).ok,true);
+ token=f.login('niyanth');assert.equal(f.request(token,'changePassword',{currentCode:f.codes.niyanth,newCode:password,salt:'4'.repeat(64)}).ok,true);
+ assert.equal(f.request('','authInfo',{userId:'niyanth'}).result.salt,'4'.repeat(64));assert.equal(f.request('','login',{userId:'niyanth',code:password}).ok,true);assert.equal(f.request('','login',{userId:'niyanth',method:'pin',code:pin}).ok,true);
+ const signed=passkey(f,key.get());assert.equal(signed.ok,true,signed.error);
+ assert.equal(f.request(f.login('sujay'),'adminResetCode',{userId:'niyanth'}).ok,true);assert.equal(passkey(f,key.get()).ok,true);
+});
+test('travelers remove their own Face ID; only the admin clears another traveler’s',()=>{
+ const f=fixture(),owner=f.login('vishanu'),admin=f.login('sujay'),member=f.login('pujitha'),a=authenticator(),b=authenticator();
+ assert.equal(register(f,owner,a).ok,true);assert.equal(register(f,owner,b).ok,true);
+ assert.equal(f.request(admin,'adminReport').result.adminMembers.find(m=>m.id==='vishanu').passkeys,2);
+ const removed=f.request(owner,'passkeyRemove',{credentialId:a.id});assert.equal(removed.ok,true,removed.error);assert.deepEqual(removed.result.me.passkeys.map(k=>k.id),[b.id]);
+ assert.match(passkey(f,a.get()).error,/no longer set up/);assert.equal(passkey(f,b.get()).ok,true);assert.match(f.request(owner,'passkeyRemove',{credentialId:a.id}).error,/already removed/);
+ assert.match(f.request(member,'adminClearPasskeys',{userId:'vishanu'}).error,/Only the trip admin/);
+ assert.equal(f.request(admin,'adminClearPasskeys',{userId:'sujay'}).ok,false);
+ const cleared=f.request(admin,'adminClearPasskeys',{userId:'vishanu'});assert.equal(cleared.ok,true,cleared.error);assert.deepEqual(cleared.result,{userId:'vishanu',removed:1});
+ assert.equal(passkey(f,b.get()).ok,false);assert.equal(f.request(admin,'adminClearPasskeys',{userId:'vishanu'}).ok,false);
+ assert.equal(f.request('','login',{userId:'vishanu',code:f.codes.vishanu}).ok,true);assert.equal(f.request(owner,'load').ok,true,'existing sessions stay signed in');
 });

@@ -136,6 +136,7 @@ The `adminReport` backend operation checks the authenticated user’s current ro
 
 - Codes are generated with two UUIDs, rather than short PINs or human-chosen passwords. The server stores a SHA-256 digest with a server-only pepper. This scheme is for high-entropy generated secrets; do not replace codes with short passwords without adopting a suitable password KDF and abuse protection.
 - Password and PIN are independent sign-in options. In My account, set a 4–12 digit PIN after verifying the current password/access code. Passwords and PINs use per-account random salts with 600,000-round PBKDF2-SHA256 in the browser, then a server-peppered hash. The server keeps an optional `n1$salt$hash` PIN entry alongside the password in `codeHash`; no sheet-column migration is needed. Changing either preserves the other and revokes the account’s sessions. Both methods share the same failed-login limit.
+- Face ID, Touch ID or fingerprint sign-in uses passkeys (WebAuthn). Only each passkey's P-256 public key is stored, as an extra `k1$credentialId$x$y$created$label` entry in `codeHash`; no biometric data or secret ever reaches the backend. See [Face ID sign-in](#face-id-sign-in-30-november-2026).
 - A successful login issues an eight-hour opaque bearer session. Its hash is stored in Script Properties. The browser token stays in JavaScript memory only. **Refreshing the page signs you out.** No real trip records or tokens are cached in localStorage/IndexedDB.
 - Up to five active sessions per member. Old sessions and expired sessions are cleaned during login. Ten failed attempts for an account within fifteen minutes temporarily block that account.
 - The bridge checks the configured exact page origin and `event.source`; the frontend checks Google’s bridge origin, a cryptographically random per-page channel and then pins the responding window/origin. All records still require backend authorization.
@@ -327,3 +328,19 @@ Release 30 November 2026: Apps Script version 5 contains the independent PIN flo
 Flights includes an Airport essentials panel with a traveler and flight selector. It shows boarding passes for that flight and the selected traveler’s passport/e-Visa, with direct preview and download actions. The existing vault access rules apply; document sharing is never used to infer whose document it is. Matching requires one unambiguous traveler name in the title; visa receipts and group/ambiguous files are excluded. Add actions prefill a traveler-specific title and share only with the uploader and selected traveler. Missing documents have clearly invalid sample previews, never fake travel credentials. No private files are bundled into the public site.
 
 Verify with `TRIP_TEST_URL=http://localhost:4173 node tests/flight-documents-ui.cjs`.
+
+### Face ID sign-in (30 November 2026)
+
+Travelers can sign in with Face ID on iPhone and iPad, Touch ID on a Mac, or a fingerprint on Android, using a passkey.
+
+- **Set up:** sign in with a password, PIN or access code, open **My account → Face ID sign-in → Set up Face ID**. Passkeys saved to iCloud Keychain or Google Password Manager also work on the traveler's other devices. Up to five per traveler.
+- **Sign in:** on a device that has used its passkey here, tapping the traveler's name opens Face ID straight away. **Sign in with Face ID** above the names works on any device with a synced passkey, and finds the account from the passkey itself. Cancelling falls back to the password form. Passwords, PINs and access codes keep working.
+- **Remove:** a traveler removes a device in My account. The admin can remove all of another traveler's passkeys from **Admin → Account access → Remove Face ID**, for example after a lost phone. Their password, PIN and current sessions are untouched.
+
+How it is checked: the browser makes the challenge from 8 bytes of the current time and 16 random bytes, so Face ID opens on the tap itself without waiting for Google. The backend (`passkeyLogin`, `passkeyRegister`, `passkeyRemove`, `adminClearPasskeys` in `backend/Code.gs`) accepts a challenge only within five minutes and only once (`PKUSED_` Script Properties, pruned automatically). It requires the exact `FRONTEND_ORIGIN`, the RP ID hash of that host, user presence and user verification, and an ES256 signature checked by a pure-JavaScript P-256 verifier. Failed attempts share the ten-per-fifteen-minutes sign-in lockout. Changing a password or PIN, or an admin access code, keeps passkeys. The snapshot shows each traveler only their own passkey IDs, labels and dates; the admin report shows only a count.
+
+Passkeys are tied to `sujaykatta.github.io`. They do not work on a local copy, and the sample trip never creates real passkeys, so a sample one can't sit in the keychain beside a real one.
+
+This needs the updated `backend/Code.gs`. Copy it into the Apps Script project, save, then **Deploy → Manage deployments → Edit → New version → Deploy**, keeping the same `/exec` URL. Until then, setting up Face ID reports that the backend needs redeploying.
+
+Verify with `TRIP_TEST_URL=http://localhost:4174 node tests/passkey-ui.cjs`. It drives Chrome's virtual authenticator against the real backend code running in Node through a test transport that only works on localhost.

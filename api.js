@@ -1,6 +1,6 @@
 /* The live transport sends credentials only through a pinned Apps Script message bridge. */
 window.TripAPI = (() => {
-  let token = '', bridge = null, ready = null, source = null, origin = '', mode = 'live', demo = null, demoUser = '', memoryOnly = false, storageNotice = '';
+  let token = '', bridge = null, ready = null, source = null, origin = '', mode = 'live', demo = null, demoUser = '', memoryOnly = false, storageNotice = '', testTransport = null;
   // Keep the legacy account ID so saved allocations and password proofs remain valid.
   function correctMemberNames(result) {
     if (!result || typeof result !== 'object') return result;
@@ -33,13 +33,19 @@ window.TripAPI = (() => {
     if(/^unknown operation\.?$/i.test(text)) return new Error('This action needs the latest backend version. Ask Sujay to redeploy the Apps Script, then try again.');
     return error instanceof Error ? error : new Error(text||'Something went wrong.');
   }
-  function connect() {
-    if(ready) return ready;
-    const url=window.TRIP_CONFIG.appsScriptUrl;
-    if(!/^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/.test(url)) return Promise.reject(new Error('Connect Google Sheets first. See the setup guide, or explore the sample trip.'));
+  function bridgeProblem() {
+    if(testTransport) return null;
+    if(!/^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/.test(window.TRIP_CONFIG.appsScriptUrl)) return new Error('Connect Google Sheets first. See the setup guide, or explore the sample trip.');
     // The bridge only posts to the configured origin; anywhere else it would stay silent until both 30-second attempts time out.
     const allowed=window.TRIP_CONFIG.frontendOrigin,here=window.location?.origin;
-    if(allowed&&here&&here!==allowed) return Promise.reject(new Error(`Live sign-in only works on the published site (${allowed}). This copy runs at ${here}, which the Google bridge does not answer. Use “Take a look around” to explore sample data here.`));
+    if(allowed&&here&&here!==allowed) return new Error(`Live sign-in only works on the published site (${allowed}). This copy runs at ${here}, which the Google bridge does not answer. Use “Take a look around” to explore sample data here.`);
+    return null;
+  }
+  function connect() {
+    if(testTransport) return Promise.resolve();
+    if(ready) return ready;
+    const url=window.TRIP_CONFIG.appsScriptUrl,problem=bridgeProblem();
+    if(problem) return Promise.reject(problem);
     ready=new Promise((resolve,reject)=>{
       let attempt=0,timer;
       const fail=()=>{
@@ -66,6 +72,8 @@ window.TripAPI = (() => {
     return ready;
   }
   async function live(action,payload={},requestId,authToken=token) {
+    // Local browser tests can route requests to the real backend code running in Node instead of Google.
+    if(testTransport) { const response=await testTransport({action,payload,token:authToken,requestId}); if(response?.ok) return correctMemberNames(response.result); throw new Error(response?.error||'The request failed.'); }
     await connect(); const id=random();
     // A bridge that stops answering is dropped on timeout so the next call reconnects with a fresh channel.
     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);resetBridge();reject(new Error('The request timed out. Retry with the same form to avoid a duplicate.'));},65000);pending.set(id,{resolve,reject,timer});source.postMessage({type:'trip:request',channel,id,request:{action,payload,token:authToken,requestId}},origin);});
@@ -123,6 +131,8 @@ window.TripAPI = (() => {
       // Sample accounts have no credentials; return an illustrative code without changing anything.
       return {userId:p.userId,code:random(),sample:true};
     }
+    // Sample accounts never create real passkeys: one would sit in the device keychain beside the real account's.
+    if(['passkeyRegister','passkeyRemove','adminClearPasskeys'].includes(action)) throw new Error('Face ID sign-in is available in your private account.');
     if(action==='download') { const doc=snapshot().documents.find(d=>d.id===p.id);TripCore.assert(doc && demo.files[p.id],'File unavailable.');return demo.files[p.id]; }
     const key=demoUser+':'+requestId,hash=JSON.stringify({action,p});
     if(demo.requests[key]) {TripCore.assert(demo.requests[key].hash===hash,'This request ID was used for different data. Reopen the form.');return {...snapshot(),savedId:demo.requests[key].id};}
@@ -145,7 +155,45 @@ window.TripAPI = (() => {
       demo.notifications.push({id:crypto.randomUUID(),actorId:demoUser,action:label,entityId:record.id,createdAt:time,audience:record.sharedWith?[record.ownerId,...record.sharedWith]:null});demo.requests[key]={hash,id:record.id};await storage('write',demo);return {...snapshot(),savedId:record.id};
     } catch(error){demo=before;throw error;}
   }
+  // ---- Passkeys (Face ID, Touch ID, fingerprint). Only the public key reaches the backend.
+  // The challenge is 8 bytes of time plus 16 random bytes, so Face ID opens on the tap itself instead of
+  // waiting for Google; the backend accepts it within 5 minutes and only once.
+  const PASSKEY_STORE='vietnam-passkeys-v1';
+  const toHex=buffer=>Array.from(new Uint8Array(buffer),n=>n.toString(16).padStart(2,'0')).join('');
+  const fromHex=hex=>new Uint8Array((String(hex).match(/../g)||[]).map(h=>parseInt(h,16)));
+  function passkeyChallenge(){const b=new Uint8Array(24);let t=Date.now();for(let i=7;i>=0;i--){b[i]=t%256;t=Math.floor(t/256);}crypto.getRandomValues(b.subarray(8));return b;}
+  // Which passkeys this browser has used, by traveler, so tapping a name can open Face ID straight away.
+  function devicePasskeys(){try{const v=JSON.parse(localStorage.getItem(PASSKEY_STORE)||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
+  function rememberPasskey(userId,id,keep=true){try{const all=devicePasskeys(),list=new Set(Array.isArray(all[userId])?all[userId]:[]);if(keep)list.add(id);else list.delete(id);if(list.size)all[userId]=[...list].slice(-5);else delete all[userId];localStorage.setItem(PASSKEY_STORE,JSON.stringify(all));}catch{}}
+  function forgetPasskey(id){Object.keys(devicePasskeys()).forEach(userId=>rememberPasskey(userId,id,false));}
+  function deviceLabel(){const ua=navigator.userAgent||'';return /iPhone/.test(ua)?'iPhone':/iPad/.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1)?'iPad':/Android/.test(ua)?'Android phone':/Macintosh/.test(ua)?'Mac':/Windows/.test(ua)?'Windows PC':'This device';}
   return {
+    passkeysSupported(){return !!(window.isSecureContext&&window.PublicKeyCredential&&navigator.credentials?.get&&navigator.credentials?.create);},
+    devicePasskeys(userId){const list=devicePasskeys()[userId];return Array.isArray(list)?list.filter(id=>/^[a-f0-9]{2,1024}$/.test(id)):[];},
+    // Called straight from the tap: nothing is awaited before navigator.credentials.get, which Safari requires.
+    async passkeyLogin(userId=''){
+      const problem=bridgeProblem();if(problem)throw problem;
+      mode='live';const allow=userId?this.devicePasskeys(userId):[],bridgeReady=connect();bridgeReady.catch(()=>{});
+      const credential=await navigator.credentials.get({publicKey:{challenge:passkeyChallenge(),timeout:60000,userVerification:'required',allowCredentials:allow.map(id=>({type:'public-key',id:fromHex(id)}))}});
+      TripCore.assert(credential,'Face ID was cancelled.');
+      const r=credential.response,id=toHex(credential.rawId);let result;
+      try{await bridgeReady;result=await live('passkeyLogin',{credentialId:id,clientDataJSON:toHex(r.clientDataJSON),authenticatorData:toHex(r.authenticatorData),signature:toHex(r.signature),userHandle:r.userHandle&&r.userHandle.byteLength?toHex(r.userHandle):''});}
+      catch(error){if(/no longer set up/i.test(String(error?.message)))forgetPasskey(id);throw normalizeError(error);}
+      token=result.token;rememberPasskey(result.data.me.id,id);return result.data;
+    },
+    async registerPasskey(me,requestId){
+      TripCore.assert(mode==='live','Face ID sign-in is available in your private account.');
+      const credential=await navigator.credentials.create({publicKey:{rp:{name:'Vietnam, together.'},user:{id:new TextEncoder().encode(me.id),name:me.name,displayName:me.name},challenge:passkeyChallenge(),pubKeyCredParams:[{type:'public-key',alg:-7}],authenticatorSelection:{residentKey:'required',requireResidentKey:true,userVerification:'required'},attestation:'none',timeout:60000,excludeCredentials:(me.passkeys||[]).map(k=>({type:'public-key',id:fromHex(k.id)}))}});
+      TripCore.assert(credential,'Face ID setup was cancelled.');
+      const r=credential.response;
+      TripCore.assert(typeof r.getPublicKey==='function'&&typeof r.getAuthenticatorData==='function','Update this browser to set up Face ID sign-in.');
+      TripCore.assert(r.getPublicKeyAlgorithm()===-7&&r.getPublicKey(),'This device offered a passkey type the trip does not support.');
+      const id=toHex(credential.rawId);let result;
+      try{result=await live('passkeyRegister',{credentialId:id,clientDataJSON:toHex(r.clientDataJSON),authenticatorData:toHex(r.getAuthenticatorData()),publicKey:toHex(r.getPublicKey()),algorithm:-7,label:deviceLabel()},requestId);}catch(error){throw normalizeError(error);}
+      rememberPasskey(me.id,id);return result;
+    },
+    async removePasskey(userId,credentialId,requestId){const result=await this.call('passkeyRemove',{credentialId},requestId);rememberPasskey(userId,credentialId,false);return result;},
+    useTestTransport(fn){if(!/^(localhost|127\.0\.0\.1)$/.test(location.hostname))throw new Error('The test transport is only for local tests.');testTransport=fn;},
     prepareLogin(){return mode==='live'?connect().then(()=>true,()=>false):Promise.resolve(false);},
     // Sign-in connects once; a failure here is final, so login() never starts a second pair of attempts.
     async connectBridge(){mode='live';await connect();},
