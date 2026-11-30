@@ -67,19 +67,30 @@ var TripCore = (() => {
   }
   function balances(expenses, splits, settlements = []) {
     const result = Object.fromEntries(MEMBERS.map(u => [u.id, { paid: 0, share: 0, sent: 0, received: 0, net: 0 }]));
-    const active = new Set(expenses.filter(e => !e.deleted).map(e => e.id));
+    const active = new Map(expenses.filter(e => !e.deleted).map(e => [e.id,e]));
     expenses.filter(e => !e.deleted).forEach(e => result[e.payerId].paid += e.baseMinor);
-    splits.filter(s => active.has(s.expenseId)).forEach(s => result[s.userId].share += s.amountMinor);
-    settlements.filter(s => s.status === 'confirmed').forEach(s => { result[s.fromId].sent += s.amountMinor; result[s.toId].received += s.amountMinor; });
+    splits.filter(s => active.has(s.expenseId) && (!active.get(s.expenseId).version || !s.version || active.get(s.expenseId).version===s.version)).forEach(s => result[s.userId].share += s.amountMinor);
+    settlements.filter(s => !s.deleted && s.status === 'confirmed').forEach(s => { result[s.fromId].sent += s.amountMinor; result[s.toId].received += s.amountMinor; });
     Object.values(result).forEach(b => b.net = b.paid - b.share + b.sent - b.received);
     return result;
   }
   function settlementPlan(balances) {
-    const debt = Object.entries(balances).filter(([, b]) => b.net < 0).map(([id, b]) => ({ id, amount: -b.net })).sort((a,b) => b.amount - a.amount || a.id.localeCompare(b.id));
-    const credit = Object.entries(balances).filter(([, b]) => b.net > 0).map(([id, b]) => ({ id, amount: b.net })).sort((a,b) => b.amount - a.amount || a.id.localeCompare(b.id));
-    const plan = []; let i = 0, j = 0;
-    while (i < debt.length && j < credit.length) { const amountMinor = Math.min(debt[i].amount, credit[j].amount); plan.push({ fromId: debt[i].id, toId: credit[j].id, amountMinor }); debt[i].amount -= amountMinor; credit[j].amount -= amountMinor; if (!debt[i].amount) i++; if (!credit[j].amount) j++; }
-    return plan;
+    const rows=Object.entries(balances).filter(([,b])=>b.net!==0).sort(([a],[b])=>a.localeCompare(b)).map(([id,b])=>({id,net:b.net}));
+    assert(rows.every(r=>Number.isSafeInteger(r.net)) && rows.reduce((n,r)=>n+r.net,0)===0,'Balances must conserve every paise.');
+    // Five travelers make an exact search small. Every transfer clears at least one balance;
+    // enumerate debtor/creditor pairs rather than assume the largest pair is optimal.
+    const memo=new Map();
+    function solve(nets){
+      const key=nets.join(',');if(memo.has(key))return memo.get(key);
+      let best=null;
+      for(let i=0;i<nets.length;i++)if(nets[i]<0)for(let j=0;j<nets.length;j++)if(nets[j]>0){
+        const amountMinor=Math.min(-nets[i],nets[j]),next=nets.slice();next[i]+=amountMinor;next[j]-=amountMinor;
+        const plan=[{fromId:rows[i].id,toId:rows[j].id,amountMinor},...solve(next)];
+        if(!best || plan.length<best.length)best=plan;
+      }
+      const result=best||[];memo.set(key,result);return result;
+    }
+    return solve(rows.map(r=>r.net));
   }
   function url(value) { const s = text(value, 1000, false); assert(!s || /^https:\/\/[^\s]+$/i.test(s), 'Links must start with https://.'); return s; }
   function csv(rows) { return rows.map(row => row.map(v => { let s = String(v ?? ''); if (/^[\s]*[=+@-]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; }).join(',')).join('\r\n'); }

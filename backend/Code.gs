@@ -71,16 +71,18 @@ function session_(token, db) {
 function credentials_(user) { return String(user.codeHash || '').split('|').filter(Boolean); }
 function matchesCode_(user, code) {
   var hashed=hashCode_(code);
-  return credentials_(user).some(function(part){var parts=part.split('$');return equal_(hashed,parts[0]==='p1'?parts[2]:parts[0]==='c'?parts[1]:part);});
+  return credentials_(user).filter(function(part){return part.indexOf('n1$')!==0;}).some(function(part){var parts=part.split('$');return equal_(hashed,parts[0]==='p1'?parts[2]:parts[0]==='c'?parts[1]:part);});
 }
+function matchesPin_(user,code){var part=credentials_(user).find(function(value){return value.indexOf('n1$')===0;});return !!part && equal_(hashCode_(code),part.split('$')[2]);}
 function login_(payload, db) {
   var id = TripCore.text(payload.userId, 40); var key = 'ATTEMPT_' + (TripCore.MEMBERS.some(u => u.id === id) ? id : 'unknown');
   var attempts = JSON.parse(props_().getProperty(key) || '{"count":0,"until":0}');
   if (attempts.until < Date.now()) attempts = { count: 0, until: Date.now() + 15 * 60000 };
   TripCore.assert(attempts.count < 10, 'Too many attempts. Try again in 15 minutes.');
   var user = db.Users.find(u=>u.id === id && u.status === 'active');
-  var code = String(payload.code || '').trim();
-  if (!user || code.length !== 64 || !matchesCode_(user, code)) { attempts.count++; props_().setProperty(key, JSON.stringify(attempts)); throw new Error('The account or access code is incorrect.'); }
+  var code = String(payload.code || '').trim(), method=payload.method||'password';
+  TripCore.assert(method==='password'||method==='pin','Choose Password or PIN.');
+  if (!user || code.length !== 64 || !(method==='pin'?matchesPin_(user,code):matchesCode_(user, code))) { attempts.count++; props_().setProperty(key, JSON.stringify(attempts)); throw new Error('The account or access code is incorrect.'); }
   props_().deleteProperty(key);
   var all = props_().getProperties(); var sessions = [];
   Object.keys(all).filter(k=>k.startsWith('SESSION_')).forEach(k => { var s=JSON.parse(all[k]); if(s.expires < Date.now()) props_().deleteProperty(k); else if(s.userId === id) sessions.push({key:k, expires:s.expires}); });
@@ -134,8 +136,8 @@ function rpc(request) {
     var db=db_(), p=request.payload || {}, action=request.action;
     if(action==='authInfo') {
       var candidate=db.Users.find(u=>u.id===p.userId && u.status==='active');
-      var pieces=String(candidate ? (credentials_(candidate).find(part=>part.indexOf('c$')!==0)||'') : '').split('$');
-      return {ok:true,result:{salt:pieces[0]==='p1'?pieces[1]:''}};
+      var pieces=String(candidate ? (credentials_(candidate).find(part=>p.method==='pin'?part.indexOf('n1$')===0:part.indexOf('c$')!==0&&part.indexOf('n1$')!==0)||'') : '').split('$');
+      return {ok:true,result:{salt:(pieces[0]==='p1'||pieces[0]==='n1')?pieces[1]:''}};
     }
     if(action==='login') return {ok:true,result:login_(p,db)};
     var user=session_(request.token,db);
@@ -153,7 +155,7 @@ function rpc(request) {
       return {ok:true,result:{base64:Utilities.base64Encode(blob.getBytes()),mimeType:doc.mimeType,filename:doc.filename}};
     }
     TripCore.assert(typeof request.requestId==='string' && /^[a-zA-Z0-9-]{20,80}$/.test(request.requestId),'A unique request ID is required.');
-    if(action==='changePassword') {
+    if(action==='changePassword'||action==='changePin') {
       var attemptKey='PASSWORD_ATTEMPT_'+user.id;
       var tries=JSON.parse(props_().getProperty(attemptKey)||'{"count":0,"until":0}');
       if(tries.until<Date.now()) tries={count:0,until:Date.now()+15*60000};
@@ -163,15 +165,16 @@ function rpc(request) {
       }
       TripCore.assert(typeof p.newCode==='string' && /^[a-f0-9]{64}$/.test(p.newCode) && typeof p.salt==='string' && /^[a-f0-9]{64}$/.test(p.salt),'Invalid password update.');
       TripCore.assert(p.newCode!==p.currentCode,'Choose a different password.');
-      var changed=Object.assign({},user,{codeHash:'p1$'+p.salt+'$'+hashCode_(p.newCode),updatedAt:now_()});
+      var credentialParts=credentials_(user), updatedCode=action==='changePin'?credentialParts.filter(part=>part.indexOf('n1$')!==0).concat(['n1$'+p.salt+'$'+hashCode_(p.newCode)]).join('|'):['p1$'+p.salt+'$'+hashCode_(p.newCode)].concat(credentialParts.filter(part=>part.indexOf('n1$')===0)).join('|');
+      var changed=Object.assign({},user,{codeHash:updatedCode,updatedAt:now_()});
       write_(db,'Users',changed);
       // Password material is deliberately excluded from the audit request and records.
-      audit_(db,user,'Changed password',user.id,{},null,null,[user.id]);
+      audit_(db,user,action==='changePin'?'Changed PIN':'Changed password',user.id,{},null,null,[user.id]);
       commitStarted=true;commit_(db);
       var sessions=props_().getProperties();
       Object.keys(sessions).filter(k=>k.startsWith('SESSION_')).forEach(k=>{if(JSON.parse(sessions[k]).userId===user.id)props_().deleteProperty(k);});
       props_().deleteProperty(attemptKey);props_().deleteProperty('ATTEMPT_'+user.id);
-      return {ok:true,result:{passwordChanged:true}};
+      return {ok:true,result:action==='changePin'?{pinChanged:true}:{passwordChanged:true}};
     }
     // Passwords are never recoverable. The admin can add one fresh access code next to a traveler's own
     // password; it is returned once to the admin's browser and never stored or logged in readable form.

@@ -1,4 +1,9 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),P=require('../itinerary-photos.js');
+test('Luna Oriental uses its retained property gallery instead of the Phu Quoc area photo',()=>{
+ const photo=P.find('Luna Oriental','Phu Quoc');assert.match(photo.caption,/Luna Oriental/);assert.equal(photo.gallery.length,3);
+ for(const item of photo.gallery)assert.ok(require('node:fs').existsSync(require('node:path').join(__dirname,'..',P.localImage(item.image))));
+ assert.notEqual(P.find('Luna Sol','Phu Quoc').image,photo.image);
+});
 
 test('airport photos follow the individual event airport, not the first airport in its route title',()=>{
  const title='Arrival: Hyderabad (HYD) → Ho Chi Minh City (SGN)';

@@ -218,6 +218,8 @@ details.journey-sheet:not([open]){padding-bottom:30px}
 @media(max-width:740px){.day-bar{padding:8px 8px 6px;border-radius:0 0 16px 16px;margin:0 -4px 18px}.day-bar-meta{margin-top:6px}.day-bar .day-range-label span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}.day-bar .day-range-label{flex:0 0 38%}.day-heading{padding:16px 16px 4px}.timeline-list{padding:4px 14px 2px}.day-timeline .daily-hotel-summary{margin:4px 14px 16px}}
 @media(max-width:600px){.day-timeline .timeline-event{grid-template-columns:58px minmax(0,1fr);gap:10px 12px;padding:14px}.day-timeline .timeline-event:before{left:18px}.day-timeline .timeline-time{padding-left:14px}.day-timeline .timeline-time strong{font-size:15px}.day-timeline .plan-photo{grid-column:1/-1;width:100%;max-width:100%}.day-timeline .plan-photo img{width:100%;height:150px}.day-timeline .plan-photo figcaption{max-width:none}}
 .day-bar-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+.plan-photo.hotel-photo-gallery{max-width:100%}.hotel-photo-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.hotel-photo-strip img{width:100%;height:115px;object-fit:cover;border-radius:10px}.hotel-photo-strip img:first-child{grid-column:1/-1;height:210px}
 /* Overview: live dong ⇄ rupee converter */
 .fx-card{padding:20px 22px;margin:0 0 22px}
 .fx-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.fx-head h2{font-size:20px;margin-top:4px}
@@ -250,3 +252,11 @@ details.journey-sheet:not([open]){padding-bottom:30px}
 .attachment-download{flex:0 0 auto}
 .doc-preview-button{margin-left:auto}.doc-preview-button+.doc-download-button{margin-left:6px}
 @media(max-width:600px){.preview-pdf{height:60vh}}
+
+/* Map details: separate visits and stays, with a shared confirmation filter. */
+.map-details-controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.map-details-controls .section-tabs{margin:0;flex:1;min-width:160px}.map-tentative-toggle{gap:8px}.map-tentative-toggle::before{content:"";width:16px;height:16px;border:1px solid currentColor;border-radius:4px;flex:none}.map-tentative-toggle[aria-checked="true"]::before{content:"✓";display:grid;place-items:center;background:var(--primary,#315c44);color:white}.map-day-details [role="tabpanel"]{min-width:0}
+
+/* Hotel payment records remain distinct from booking status and traveler repayments. */
+.hotel-payment{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;max-width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:12px;line-height:1.5;text-align:left;white-space:normal}.hotel-payment svg{width:16px;height:16px;flex:none}.hotel-payment.paid{background:var(--soft);color:var(--text);cursor:pointer}.hotel-payment.missing{background:var(--panel-solid);color:var(--muted)}.hotel-payment-summary{margin-bottom:16px;padding:12px 16px;border:1px solid var(--line);border-radius:12px;color:var(--muted);font-size:13px}.daily-hotel-row .hotel-payment{margin-top:7px}.plan-card>.hotel-payment{margin-bottom:12px}.map-stay>.hotel-payment{margin:8px 0}
+
+.credential-options{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.setting-row:has(.credential-options){flex-wrap:wrap}

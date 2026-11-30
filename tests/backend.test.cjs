@@ -101,3 +101,27 @@ test('a traveler with a password keeps it after an admin code is added, and a la
  assert.equal(f.request('','login',{userId:'vedavathi',code:r.result.code}).ok,false,'a new password retires the admin code');
  assert.equal(f.request('','login',{userId:'vedavathi',code:later}).ok,true);
 });
+test('a separate PIN and password both sign in; changing either preserves the other',()=>{
+ const f=fixture(),owner=f.login('niyanth'),pin='1'.repeat(64),pinSalt='2'.repeat(64),password='3'.repeat(64),passwordSalt='4'.repeat(64);
+ const added=f.request(owner,'changePin',{currentCode:f.codes.niyanth,newCode:pin,salt:pinSalt,userId:'sujay'});assert.equal(added.ok,true,added.error);
+ assert.equal(f.request(owner,'load').ok,false,'PIN setup revokes old sessions');
+ assert.equal(f.request('','authInfo',{userId:'niyanth',method:'pin'}).result.salt,pinSalt);assert.equal(f.request('','authInfo',{userId:'niyanth'}).result.salt,'');
+ assert.equal(f.request('','login',{userId:'niyanth',code:f.codes.niyanth}).ok,true,'original password/access code still works');
+ const pinLogin=f.request('','login',{userId:'niyanth',code:pin,method:'pin'});assert.equal(pinLogin.ok,true,pinLogin.error);
+ assert.equal(f.request('','login',{userId:'niyanth',code:pin,method:'password'}).ok,false,'PIN cannot masquerade as password');
+ assert.equal(f.request('','login',{userId:'sujay',code:pin,method:'pin'}).ok,false,'PIN belongs only to owner');
+ assert.equal(f.request(pinLogin.result.token,'changePassword',{currentCode:f.codes.niyanth,newCode:password,salt:passwordSalt}).ok,true);
+ assert.equal(f.request('','login',{userId:'niyanth',code:password,method:'password'}).ok,true);
+ const stillPin=f.request('','login',{userId:'niyanth',code:pin,method:'pin'});assert.equal(stillPin.ok,true,'changing password preserves PIN');
+ const replacement='5'.repeat(64);assert.equal(f.request(stillPin.result.token,'changePin',{currentCode:password,newCode:replacement,salt:'6'.repeat(64)}).ok,true);
+ assert.equal(f.request('','login',{userId:'niyanth',code:pin,method:'pin'}).ok,false,'old PIN revoked');assert.equal(f.request('','login',{userId:'niyanth',code:replacement,method:'pin'}).ok,true);
+ assert.equal(f.request('','login',{userId:'niyanth',code:password}).ok,true,'password still works after replacing PIN');
+ const audit=JSON.stringify(f.tables.AuditLog);assert.equal(audit.includes(pin),false);assert.equal(audit.includes(password),false);
+});
+test('PIN updates need a session and the current password, fail atomically, and share login throttling',()=>{
+ const f=fixture(),token=f.login('sujay'),p={currentCode:f.codes.sujay,newCode:'7'.repeat(64),salt:'8'.repeat(64)};
+ assert.equal(f.request('','changePin',p).ok,false);assert.equal(f.request(token,'changePin',{...p,currentCode:f.codes.niyanth}).ok,false);
+ f.failCommit=true;assert.equal(f.request(token,'changePin',p).ok,false);f.failCommit=false;assert.equal(f.request('','authInfo',{userId:'sujay',method:'pin'}).result.salt,'');assert.equal(f.request(token,'load').ok,true);
+ for(let i=0;i<10;i++)assert.equal(f.request('','login',{userId:'sujay',code:'0'.repeat(64),method:i%2?'password':'pin'}).ok,false);
+ assert.match(f.request('','login',{userId:'sujay',code:f.codes.sujay}).error,/Too many/);
+});

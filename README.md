@@ -135,6 +135,7 @@ The `adminReport` backend operation checks the authenticated user’s current ro
 ## Authentication and privacy
 
 - Codes are generated with two UUIDs, rather than short PINs or human-chosen passwords. The server stores a SHA-256 digest with a server-only pepper. This scheme is for high-entropy generated secrets; do not replace codes with short passwords without adopting a suitable password KDF and abuse protection.
+- Password and PIN are independent sign-in options. In My account, set a 4–12 digit PIN after verifying the current password/access code. Passwords and PINs use per-account random salts with 600,000-round PBKDF2-SHA256 in the browser, then a server-peppered hash. The server keeps an optional `n1$salt$hash` PIN entry alongside the password in `codeHash`; no sheet-column migration is needed. Changing either preserves the other and revokes the account’s sessions. Both methods share the same failed-login limit.
 - A successful login issues an eight-hour opaque bearer session. Its hash is stored in Script Properties. The browser token stays in JavaScript memory only. **Refreshing the page signs you out.** No real trip records or tokens are cached in localStorage/IndexedDB.
 - Up to five active sessions per member. Old sessions and expired sessions are cleaned during login. Ten failed attempts for an account within fifteen minutes temporarily block that account.
 - The bridge checks the configured exact page origin and `event.source`; the frontend checks Google’s bridge origin, a cryptographically random per-page channel and then pins the responding window/origin. All records still require backend authorization.
@@ -311,3 +312,13 @@ This needs the `adminResetCode` action and the updated sign-in check in `backend
 ### Previewing files (3 November 2026)
 
 Passports, insurance and other vault files, expense receipts and flight tickets have **Preview** next to **Download**. Images and text/CSV files show inside the app; PDFs open in the browser's built-in PDF viewer inside the dialog, with **Open full screen** and **Download**. The file is fetched through the same permission-checked download action, turned into a private `blob:` URL with the validated file type, and released when the dialog closes. The CSP adds `blob:` to `frame-src` for this. Browsers without a built-in PDF viewer (Chrome on Android) show a note and use Open full screen or Download instead.
+
+## Map and hotel payment controls
+
+The Map page separates Places and Hotels, with a Hide tentative toggle that also filters visit pins. Confirmed hotel cards show either Payment yet to be added or the amount from a recorded Stay expense. Hotel editing can explicitly link an existing expense; the default only matches a unique full property name. These labels never create expenses or infer amounts from booking notes.
+
+## Smart settlements
+
+Balances use active expense versions and confirmed repayments only. The five-traveler settlement planner searches for the minimum transfer count, conserving every paise. The spending summary separates bookings paid, personal share, repayments sent, repayments received and remaining balance.
+
+Release 30 November 2026: Apps Script version 5 contains the independent PIN flow and updated shared accounting. Frontend and backend must be updated together for PIN setup/sign-in. The login, hotel-payment, map-filter and smart-split UI regression scripts in `tests/` run against a local server at port 4174 (override with `TRIP_TEST_URL`).

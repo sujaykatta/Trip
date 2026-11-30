@@ -236,5 +236,26 @@
     "caption": "Me Coffee photo reference — venue and seasonal decor to confirm",
     "file": "assets/trip-photos/reference-existing-6.jpg",
     "bytes": 265400
+  },
+  "luna-superior": {
+    "image": "https://images.trvl-media.com/lodging/100000000/99910000/99908300/99908297/c421bfed.jpg?impolicy=resizecrop&ra=fit&rw=1000",
+    "source": "https://uk.hotels.com/ho3198065504/luna-oriental-phu-quoc-vietnam/",
+    "caption": "Luna Oriental — Superior Double Room",
+    "file": "assets/trip-photos/hotel-luna-superior.jpg",
+    "bytes": 143224
+  },
+  "luna-lobby": {
+    "image": "https://images.trvl-media.com/lodging/100000000/99910000/99908300/99908297/334d5658.jpg?impolicy=resizecrop&ra=fit&rw=1000",
+    "source": "https://uk.hotels.com/ho3198065504/luna-oriental-phu-quoc-vietnam/",
+    "caption": "Luna Oriental — Hotel lobby",
+    "file": "assets/trip-photos/hotel-luna-lobby.jpg",
+    "bytes": 114794
+  },
+  "luna-dining": {
+    "image": "https://images.trvl-media.com/lodging/100000000/99910000/99908300/99908297/33449bbc.jpg?impolicy=resizecrop&ra=fit&rw=1000",
+    "source": "https://uk.hotels.com/ho3198065504/luna-oriental-phu-quoc-vietnam/",
+    "caption": "Luna Oriental — Dining area",
+    "file": "assets/trip-photos/hotel-luna-dining.jpg",
+    "bytes": 139141
   }
 }

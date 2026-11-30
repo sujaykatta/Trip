@@ -72,11 +72,13 @@ window.TripAPI = (() => {
   }
   // Access codes are lowercase hex; accept them typed or pasted in capitals.
   function normalizeCode(value){const raw=String(value||'').trim();return /^[A-Fa-f0-9]{64}$/.test(raw)?raw.toLowerCase():raw;}
-  async function credential(userId,value) {
+  async function credential(userId,value,method='password') {
     value=normalizeCode(value);
-    if(TripPasswords.isAccessCode(value))return value;
+    if(method==='password'&&TripPasswords.isAccessCode(value))return value;
+    if(method==='pin')TripPasswords.validatePin(value,value);
     TripCore.assert(value.length>0 && value.length<=128,'Enter your password or original access code.');
-    const info=await live('authInfo',{userId});
+    const info=await live('authInfo',{userId,method});
+    if(method==='pin')TripCore.assert(info.salt,'No PIN is set yet. Sign in with your password and set a PIN in My account.');
     return TripPasswords.proof(userId,value,info.salt,window.TRIP_CONFIG.appsScriptUrl);
   }
   function storage(action,value) {
@@ -147,7 +149,7 @@ window.TripAPI = (() => {
     prepareLogin(){return mode==='live'?connect().then(()=>true,()=>false):Promise.resolve(false);},
     // Sign-in connects once; a failure here is final, so login() never starts a second pair of attempts.
     async connectBridge(){mode='live';await connect();},
-    async login(userId,code){mode='live';code=normalizeCode(code);let r;try{r=await live('login',{userId,code:TripPasswords.isAccessCode(String(code).trim())?String(code).trim():await credential(userId,code)});}catch(error){throw normalizeError(error);}token=r.token;return r.data;},
+    async login(userId,code,method='password'){mode='live';code=normalizeCode(code);if(!['password','pin'].includes(method))throw new Error('Choose Password or PIN.');let r;try{r=await live('login',{userId,method,code:method==='password'&&TripPasswords.isAccessCode(String(code).trim())?String(code).trim():await credential(userId,code,method)});}catch(error){throw normalizeError(error);}token=r.token;return r.data;},
     async changePassword(userId,currentPassword,newPassword,confirmation,requestId){
       TripCore.assert(mode==='live','Password changes are available in your private account.');
       TripPasswords.validate(newPassword,confirmation);
@@ -155,6 +157,13 @@ window.TripAPI = (() => {
       const currentCode=await credential(userId,currentPassword),salt=random();
       const newCode=await TripPasswords.proof(userId,newPassword,salt,window.TRIP_CONFIG.appsScriptUrl);
       const result=await live('changePassword',{currentCode,newCode,salt},requestId);token='';return result;
+    },
+    async changePin(userId,currentPassword,pin,confirmation,requestId){
+      TripCore.assert(mode==='live','PIN changes are available in your private account.');
+      TripPasswords.validatePin(pin,confirmation);
+      const currentCode=await credential(userId,currentPassword),salt=random();
+      const newCode=await TripPasswords.proof(userId,pin,salt,window.TRIP_CONFIG.appsScriptUrl);
+      const result=await live('changePin',{currentCode,newCode,salt},requestId);token='';return result;
     },
     async startPreview(userId='sujay'){mode='preview';demoUser=userId;
       try{demo=await storage('read') || seed();await storage('write',demo);}
